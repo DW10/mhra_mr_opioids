@@ -1,0 +1,7 @@
+.Rproj.user
+.Rhistory
+.RData
+.Ruserdata
+mhra_mr_opioids.Rproj
+functions/*
+data/*
