@@ -10,11 +10,12 @@ library(tidyr)
 library(cli)
 library(arrow)
 library(dplyr)
+options(arrow.pull_as_vector=TRUE)
 
 root_path <- "~/data/dwhitake/opioid_dataset"
 sapply(paste0(root_path, "/functions/", list.files(paste0(root_path, "/functions"))), base::source)
-data_set_details <- load_dataset(data_set = "all_years")
-use_cache <- TRUE
+data_set_details <- load_dataset(data_set = "all_years", root_path = root_path)
+use_cache <- FALSE
 ```
 
 ```{r methods}

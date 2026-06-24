@@ -1,0 +1,688 @@
+---
+title: Analysis - MHRA MR Opioids
+---
+
+```{r set-up}
+#| echo: false
+#| output: false
+
+library(tidyr)
+library(cli)
+library(arrow)
+library(dplyr)
+
+root_path <- "~/data/dwhitake/opioid_dataset"
+sapply(paste0(root_path, "/functions/", list.files(paste0(root_path, "/functions"))), base::source)
+data_set_details <- load_dataset(data_set = "all_years_elective")
+use_cache <- TRUE
+```
+
+```{r methods}
+
+library(lubridate)
+
+encounter_df <- encounter %>% collect()
+patient_df <- patient %>% collect()
+surgery_df <- surgery %>% collect()
+
+
+df <- encounter_df %>%
+  left_join(patient_df,  join_by(patient_id)) %>%
+  left_join(surgery_df, join_by("EncounterKey" == "HospitalEncounterKey"))
+
+rm(list=c("encounter_df", "patient_df", "surgery_df"))
+
+df <- df %>% filter(IsElectiveSurgery == 1) %>%
+  filter(OperationInstant >= ymd("2019-03-31") & OperationInstant <= ymd("2025-06-20"))
+
+count_inital <-nrow(df)
+
+df <- df %>%
+  group_by(EncounterKey) %>%
+  mutate(index_surgery_per_encounter = row_number(SurgicalCaseKey)) %>%
+  mutate(age = year(Date) - year(BirthDate))
+
+df <- df %>% 
+  filter(index_surgery_per_encounter == 1)
+
+count_total <-nrow(df)
+
+#if(nrow(df) != nrow(encounter)){stop("Error with join, encounter total not correct in df")}
+
+ek_with_med_orders <- medication_order %>% select(EncounterKey) %>% unique() %>% pull()
+ek_with_anes_med <- anes_medication  %>% select(EncounterKey) %>% unique() %>% pull()
+
+
+```
+
+
+
+```{r consort}
+
+library(ggconsort)
+
+consort_df <- data.frame(
+  id = df$EncounterKey,
+  age = ifelse(df$age>= 18, 1, 0),
+  discharged = ifelse(!is.na(df$EndInstant), 1, 0),
+  ga = ifelse(!df$PrimaryAnesthesiaType %in% c("Local", "Topical", "Regional", NA), 1, 0),
+  ip_mar = ifelse(df$EncounterKey %in% ek_with_med_orders, 1, 0),
+  anes_mar = ifelse(df$EncounterKey %in% ek_with_anes_med, 1, 0)
+)
+
+study_cohorts <- consort_df %>% cohort_start("All elective<br>surgical encounters") %>%
+  cohort_define(
+    adult = .full %>% filter(age == 1),
+    paed = anti_join(.full, adult, by="id"),
+    ip_mar = adult %>% filter(ip_mar ==1),
+    no_ip_mar = anti_join(adult, ip_mar, by="id"),
+    anes_mar = ip_mar %>% filter(anes_mar ==1),
+    no_anes_mar = anti_join(ip_mar, anes_mar, by="id"),
+    ga = anes_mar %>% filter(ga ==1),
+    local = anti_join(anes_mar, ga, by="id"),
+    discharged = ga %>% filter(discharged == 1),
+    still_admit = anti_join(ga, discharged, by="id"),
+  ) %>%
+  cohort_label(
+    adult = "Adult surgical encounters.<br>",
+    paed = "Age <18 years.<br>",
+    ip_mar = "Identified inpatient<br>medication perscriptions <br>",
+    no_ip_mar = "No inpatient medication prescriptions.<br>",
+    anes_mar = "Identified anesthetic medication records<br> and inpatient medication prescriptions.<br>",
+    no_anes_mar = "No anesthetic<br>medications administered <br>",
+    ga = "Encounters receiving anesthetic medications.<br>",
+    local = "Operation performed under<br>local or regional anesthesia only <br>",
+    discharged = "Eligible encounters <br>",
+    still_admit = "Not discharged at <br>the time of data collection <br>"
+  
+  )
+
+
+```
+
+```{r draw consort}
+
+library(ggplot2)
+library(ggconsort)
+library(scales)
+
+.label_fn = function(cohort, label, count, ...) {glue::glue("{label} (n={count%>%comma()})") }
+.label_fn_no_comma = function(cohort, label, count, ...) {glue::glue("{label} (n={count})") }
+.label_fn_main = function(cohort, label, count, ...) {glue::glue("{label} (N={count%>%comma()})") }
+
+consort <- study_cohorts %>%
+  consort_box_add(
+    "full", 0, 50, cohort_count_adorn(study_cohorts, .full, .label_fn=.label_fn_main)
+  ) %>%
+  consort_box_add(
+    "paed", 20, 45, glue::glue(
+      '{cohort_count_adorn(study_cohorts, paed, .label_fn=.label_fn)}'
+      )
+  ) %>% consort_box_add(
+    "adult", 0, 40, glue::glue(
+      '{cohort_count_adorn(study_cohorts, adult, .label_fn=.label_fn)}'
+      )
+  ) %>% consort_arrow_add(
+    start ="full",  end = "adult", end_side = "top"
+  ) %>% consort_arrow_add(
+    start_x = 0,  start_y=45,end = "paed", end_side = "left"
+  )  %>%
+  consort_box_add(
+    "no_ip_mar", 20, 35, glue::glue(
+      '{cohort_count_adorn(study_cohorts, no_ip_mar, .label_fn=.label_fn_no_comma)}'
+      )
+  ) %>%
+  consort_box_add(
+    "no_anes_mar", 20, 30, glue::glue(
+      '{cohort_count_adorn(study_cohorts, no_anes_mar, .label_fn=.label_fn_no_comma)}'
+      )
+  )%>% consort_box_add(
+    "anes_mar", 0, 25, glue::glue(
+      '{cohort_count_adorn(study_cohorts, anes_mar, .label_fn=.label_fn)}'
+      )
+  )  %>% consort_arrow_add(
+    start ="adult",  end = "anes_mar", end_side = "top"
+  ) %>% consort_arrow_add(
+    start_x = 0,  start_y=35, end = "no_ip_mar", end_side = "left"
+  )%>% consort_arrow_add(
+    start_x = 0,  start_y=30, end = "no_anes_mar", end_side = "left"
+  )%>%
+    consort_box_add(
+    "local", 20, 20, glue::glue(
+      '{cohort_count_adorn(study_cohorts, local, .label_fn=.label_fn_no_comma)}'
+      )
+  ) %>%
+    consort_box_add(
+    "ga", 0, 15, glue::glue(
+      '{cohort_count_adorn(study_cohorts, ga, .label_fn=.label_fn)}'
+      )
+  )%>% consort_arrow_add(
+    start ="anes_mar",  end = "ga", end_side = "top"
+  ) %>% consort_arrow_add(
+    start_x=0, start_y=20, end = "local", end_side = "left"
+  ) %>% consort_box_add(
+    "discharged", 0, 5, glue::glue(
+      '{cohort_count_adorn(study_cohorts, discharged, .label_fn=.label_fn)}'
+      )
+  )%>% consort_box_add(
+    "still_admit", 20, 10, glue::glue(
+      '{cohort_count_adorn(study_cohorts, still_admit, .label_fn=.label_fn)}'
+      )
+  ) %>% consort_arrow_add(
+    start ="ga",  end = "discharged", end_side = "top"
+  ) %>% consort_arrow_add(
+    start_x=0, start_y=10, end = "still_admit", end_side = "left"
+  )
+
+consort_diagram <- consort %>%
+  ggplot() + 
+  geom_consort() +
+  theme_consort(margin_h = 15, margin_v = 2) 
+
+ggsave(paste0(root_path, "/publication/modifed_release/figures/consort.jpeg"), consort_diagram, width = 850, height=800, units = "px", scale=3)
+
+```
+
+
+```{r }
+# Exclusion criteria
+
+
+#z# Exclude paeds and those not discharged and procedures under local 
+
+df <- df %>% 
+  filter(EncounterKey %in% study_cohorts$data$discharged$id)
+
+## Count total eligible encounters 
+count_final <-nrow(df)
+df$year <- year(df$Date)
+
+if(count_final != nrow(study_cohorts$data$discharged)){
+  stop("numbers dont match ")
+}
+
+
+
+
+```
+
+A retrospective, electronic patient record audit conducted at University College London Hospitals NHS Trust (UCLH) between `r surgery %>% select(OperationInstant) %>% collect() %>% dplyr::summarise(min = min(OperationInstant, na.rm=TRUE)) %>% pull() %>% format(, format=("%e %B %Y"))` and `r surgery %>% select(OperationInstant) %>% collect() %>% dplyr::summarise(max = max(OperationInstant, na.rm=TRUE)) %>% pull() %>% format(, format=("%e %B %Y"))`. 
+
+```{r meds search}
+library(scales)
+
+#medication %>% select(GenericName, Name) %>% filter(grepl("oxycodone", GenericName)) %>% unique() %>% collect() %>% View()
+
+mr_morphine_strings <- medication %>% select(GenericName) %>% filter(grepl("modified release", GenericName)) %>% filter(grepl("morphine", GenericName)) %>% unique() %>% collect() %>% pull()
+mr_oxycodone_strings <- medication %>% select(GenericName) %>% filter(grepl("modified release", GenericName)) %>% filter(grepl("oxycodone", GenericName)) %>% unique() %>% collect()  %>% pull()
+
+#tot <- nrow(df)
+#df <- df[tot:(tot-1000),]
+
+
+if(use_cache){
+  
+pta_mr <- readRDS(paste0(root_path, "/publication/modifed_release/data/pta_mr.rds"))
+discharge_mr <- readRDS(paste0(root_path, "/publication/modifed_release/data/discharge_mr.rds"))
+admission_mr <-  readRDS(paste0(root_path, "/publication/modifed_release/data/admission_mr.rds"))
+
+} else {
+
+pta_mr <- get_all_drug_ordered(encounter_keys =  df$EncounterKey,
+                   drug_generic_name = c(mr_morphine_strings, mr_oxycodone_strings),
+                   search_column = "GenericName",
+                   phase="pta",
+                   format = "binary_if_ordered",
+                   variable_name = "pre_admit_mr",
+                   return_na_if_no_mar=FALSE,
+                   verbose=FALSE)
+
+admission_mr <- get_all_drug_given(encounter_keys =  df$EncounterKey,
+                   drug_generic_name = c(mr_morphine_strings, mr_oxycodone_strings),
+                   timeframe ="whole_encounter",
+                   format = "binary_if_given",
+                   variable_name = "admission_mr",
+                   surgery_end_datetime = df$OperationInstant,
+                   return_na_if_no_mar=FALSE,
+                   verbose=FALSE)
+
+discharge_mr <- get_all_drug_ordered(encounter_keys =  df$EncounterKey,
+                   drug_generic_name = c(mr_morphine_strings, mr_oxycodone_strings),
+                   search_column = "GenericName",
+                   phase="discharge",
+                   format = "binary_if_ordered",
+                   variable_name = "discharge_mr",
+                   return_na_if_no_mar = FALSE,
+                   verbose=FALSE)
+
+readr::write_rds(pta_mr, paste0(root_path, "/publication/modifed_release/data/pta_mr.rds"))
+readr::write_rds(discharge_mr, paste0(root_path, "/publication/modifed_release/data/discharge_mr.rds"))
+readr::write_rds(admission_mr, paste0(root_path, "/publication/modifed_release/data/admission_mr.rds"))
+}
+
+#table(pta_mr$pre_admit_mr, useNA = "always")
+
+df <- df %>% left_join(pta_mr) %>% left_join(discharge_mr) %>% left_join(admission_mr) 
+
+#Check row sums for NA
+df %>% ungroup()%>% select("pre_admit_mr","discharge_mr", "admission_mr") %>% na.omit() %>% nrow()
+
+
+```
+
+```{r generate summarys}
+
+data <- df %>% 
+  mutate(new_discharge_mr = ifelse(all(discharge_mr == 1 , pre_admit_mr == 0), 1, 0)) %>%
+  mutate(new_admission = ifelse(all(admission_mr == 1 , pre_admit_mr == 0), 1, 0)) %>%
+  mutate(year = lubridate::year(Date)) %>%  filter(year>=2019)
+
+discharge_patients <- data %>% ungroup() %>% filter(new_discharge_mr==1) %>% left_join(collect(patient_key_mapping), join_by(patient_id == AnonymizedKey) )
+
+discharge_patients %>%
+  select(OriginalKey, Date, ProcedureName, EncounterKey,pre_admit_mr, admission_mr, discharge_mr, new_discharge_mr) %>%
+  rename(PatientDurableKey = OriginalKey) %>%
+  write.csv("~/data/dwhitake/data/MR_opioids/discharge.csv")
+
+data <- data %>% 
+  select(EncounterKey, specialty,Date, pre_admit_mr, discharge_mr, admission_mr, new_admission, new_discharge_mr, year) %>%
+  na.omit()
+
+if(nrow(df) != nrow(data)){
+  stop("Row numb don't match")
+}
+
+n_encounters <- nrow(data)
+
+year_summary <- data %>%
+  group_by(year) %>%
+  summarise(total_encounters = n(),
+            total_pta = sum(pre_admit_mr),
+            total_admission = sum(as.numeric(admission_mr)-1),
+            total_new_admission = sum(new_admission),
+            total_discharge = sum(discharge_mr),
+            total_new_discharge = sum(new_discharge_mr)) %>%
+  mutate(percent_pta = total_pta/total_encounters) %>%
+  mutate(percent_discharge = total_discharge/total_encounters) %>%
+  mutate(percent_admission = total_admission/total_encounters) %>%
+  mutate(percent_new_admission = total_new_admission/total_encounters) %>%
+  mutate(percentage_new = total_new_discharge/total_encounters)
+
+specialty_summary <- data %>% 
+  group_by(specialty) %>%
+  summarise(total_encounters = n(),
+            total_pta = sum(pre_admit_mr),
+            total_admission = sum(as.numeric(admission_mr)-1),
+            total_discharge = sum(discharge_mr),
+            total_new_discharge = sum(new_discharge_mr),
+            total_new_admission = sum(new_admission)) %>%
+  mutate(percentage_new_discharge = total_new_discharge/total_encounters) %>%
+  mutate(percentage_new_admission = total_new_admission/total_encounters) %>%
+  arrange(desc(percentage_new_admission))
+
+top_spec <- specialty_summary[1:3, "specialty"] %>% pull()
+
+specialty_yearly_summary <- data %>% 
+  group_by(specialty, year) %>%
+  summarise(total_encounters = n(),
+            total_pta = sum(pre_admit_mr),
+            total_admission = sum(as.numeric(admission_mr)-1),
+            total_discharge = sum(discharge_mr),
+            total_new_discharge = sum(new_discharge_mr),
+            total_new_admission = sum(new_admission)) %>%
+  mutate(percentage_new_admission = (total_new_admission/total_encounters)*100)%>%
+  filter(specialty %in% top_spec)
+
+top_spec_list <- specialty_summary %>% pull(specialty)
+
+```
+
+```{r get procedures with with highest use}
+
+
+for(i in 1:nrow(specialty_summary)){
+  
+spec <-  specialty_summary[i,1] %>% pull()
+encounters <- data %>% filter(specialty == spec) %>% filter(new_admission ==1) %>% pull(EncounterKey)
+
+if(length(encounters)==0){next}
+
+new_perscriptions <- get_all_drug_ordered(encounter_keys =  encounters,
+                   drug_generic_name = c(mr_morphine_strings, mr_oxycodone_strings),
+                   phase="all",
+                   search_column = "GenericName",
+                   format = "all_rows",
+                   variable_name = "order_rows",
+                   verbose=TRUE)
+
+new_perscriptions$specialty <- spec
+
+return <- coded_procedure %>% filter(PrincipalCodedProcedure == 1) %>% filter(PrimaryEncounterKey %in% encounters) %>% collect() %>% mutate(Code_chapter = gsub("\\..*","",Code))
+
+return <- return %>% group_by(Code_chapter) %>% summarise(count=n()) %>% arrange(desc(count)) %>% collect()
+
+#return <- return %>% filter(!grepl("Z|Y|U", Code_chapter))
+return$specialty <- spec
+return$Name <- NA
+
+if(i == 1){
+  common_procedures <- return
+  common_perscribers <- new_perscriptions
+}else{
+  common_procedures <- rbind(common_procedures,return)
+  common_perscribers <- rbind(common_perscribers,new_perscriptions )
+}
+
+}
+
+common_procedures <- common_procedures %>% arrange(desc(count))
+
+common_perscribers <- common_perscribers %>% unique()
+high_percribers_spec <- common_perscribers %>% group_by(specialty) %>% summarise(perscriptions = n()) %>% arrange(desc(perscriptions))
+high_percribers_spec$percent <- high_percribers_spec$perscriptions / sum(high_percribers_spec$perscriptions) 
+
+
+high_percribers <- common_perscribers %>% group_by(OriginalOrderProviderDurableKey, specialty) %>% summarise(perscriptions = n()) %>% arrange(desc(perscriptions))
+all_providers <- provider %>% collect() %>% filter(IsCurrent == TRUE)
+
+## Issue here that the OrdedByEmloyeeKey is not being fetched in the provider durable key table 
+high_percribers <- high_percribers %>% left_join(all_providers %>% select(ProviderDurableKey, Type, PrimarySpecialty, grade), by=join_by(OriginalOrderProviderDurableKey==ProviderDurableKey))
+
+top_three_high <- high_percribers %>% filter(specialty %in% top_spec) %>% ungroup() %>% group_by(specialty) %>% summarise(n_persciptions = sum(perscriptions), n_perscribers = n())
+
+perscrition_source <- common_perscribers %>% select(OriginalOrderProviderDurableKey, specialty, SetSource) %>% group_by(SetSource) %>% summarise(sum =n()) %>% arrange(desc(sum))
+
+perscrition_source$proportion <- perscrition_source$sum/sum( perscrition_source$sum)
+
+perscriber_area_and_grade <- high_percribers %>% ungroup() %>% group_by(grade, PrimarySpecialty) %>% summarise(sum=sum(perscriptions)) %>% pivot_wider(names_from =  grade, values_from = sum) 
+
+
+```
+
+# Results
+
+
+`r count_total %>% scales::comma()` patients underwent an elective surgical procedure during the study period. After applying eligibility criteria, `r n_encounters %>% scales::comma()` (`r (n_encounters/count_total) %>% percent(accuracy=0.1)`) surgical procedures were included in the analysis. Between 2019 and 2025, `r mean(year_summary$percent_admission) %>% percent(accuracy=0.1)` (n = `r sum(year_summary$total_admission) %>% comma()`) of all surgical patients received a postoperative prescription for a MR opioid, of which `r mean(year_summary$percent_new_admission) %>% percent(accuracy=0.1)` (n = `r sum(year_summary$total_new_admission) %>% comma()`) were new prescriptions. `r mean(year_summary$percent_discharge) %>% percent(accuracy=0.1)` (n = `r sum(year_summary$total_discharge) %>% comma()`) had a MR opioid prescribed to take home from hospital at discharge, of which `r mean(year_summary$percentage_new) %>% percent(accuracy=0.1)` (n = `r sum(year_summary$total_new_discharge ) %>% comma()`) were new prescriptions. @tbl-use illustrates the captured MR opioid prescriptions for each year of the study period.
+
+```{r table 1 }
+#| output: true
+#| label: tbl-use
+#| tbl-cap: "Use of Modified Release Opioids by Year"
+
+library(gt)
+
+year_summary_table <- year_summary %>% select(year, total_encounters, total_pta, total_new_admission, percent_new_admission, total_new_discharge, percentage_new)%>%
+  mutate(total_new_admission  = comma(total_new_admission)) %>%
+  mutate(percent_new_admission = percent(percent_new_admission,accuracy=0.1)) %>%
+  mutate(percentage_new = percent(percentage_new,accuracy=0.1)) %>%
+  mutate(total_encounters = comma(total_encounters))
+
+table_1 <- gt(year_summary_table) %>%
+#  tab_header(title = "Use of Modified Release Opioids by Year") %>%
+  cols_label(year = "Year",
+             total_encounters = "Total Encounters (count)",
+             total_pta = "Patients with prior to admission MR opioids",
+             total_new_admission = "Count",
+              percent_new_admission = "Percentage",
+             total_new_discharge = "Count",
+             percentage_new = "Percentage"
+  ) %>% 
+  tab_spanner(
+    label = "Administered new MR opioids whilst admitted",
+    columns = c(total_new_admission , percent_new_admission)
+  ) %>%
+  tab_spanner(
+    label = "Discharged with new MR opioids",
+    columns = c(total_new_discharge  , percentage_new)
+  ) %>%
+  tab_footnote(
+    footnote = paste0("Year 2019 from ",surgery %>% select(OperationInstant) %>% collect() %>% dplyr::summarise(min = min(OperationInstant, na.rm=TRUE)) %>% pull() %>% format(, format=("%e %B"))," until 31 December"), locations = cells_body(columns = year, rows = 1)
+  ) %>%
+  tab_footnote(
+    paste0("Year 2025 includes data from 1 Janurary up to ", encounter %>% select(Date) %>% collect() %>% dplyr::summarise(max = max(Date, na.rm=TRUE)) %>% pull() %>% format(, format=("%e %B"))), locations = cells_body(columns = year, rows = nrow(year_summary_table))
+  )
+
+ 
+table_1 %>% gtsave(paste0(root_path, "/publication/modifed_release/figures/table1.docx"))
+
+library(knitr)
+if(is_latex_output()) {
+  
+  library(kableExtra)
+  kbl(year_summary_table, 
+    position = "h",
+    table.attr = "style = \"color: black;\"", 
+    caption = "Use of MR Opioids by Year",
+    align = "r",
+    booktabs = TRUE,
+    col.names = c("Year", "Total Encounters\n (count)", "Patients with prior to admission MR opioids","Count" ,"Percentage", "Count", "Percentage")) %>%
+add_header_above(c(" " =3, "Administered new\n MR opioids\n whilst admitted" = 2, "Discharged with\n new MR opioids" = 2)) %>%
+  footnote( general=c(paste0("Year 2019 from ",surgery %>% select(OperationInstant) %>% collect() %>% dplyr::summarise(min = min(OperationInstant, na.rm=TRUE)) %>% pull() %>% format(, format=("%e %B"))," until 31 December"),
+                       paste("Year 2025 includes data from 1 Janurary up to  ", encounter %>% select(Date) %>% collect() %>% dplyr::summarise(max = max(Date, na.rm=TRUE)) %>% pull() %>% format(, format=("%e %B"))),
+           "All other years from 1 Janurary until 31 December by encounter start date")) %>%
+  kable_styling(full_width = TRUE, latex_options = "scale_down") 
+  
+} else {
+  table_1
+}
+
+```
+
+New MR opioid prescription rates between 2019 and 2022 averaged `r year_summary %>% filter(year<=2022) %>% select(percent_discharge) %>% pull() %>% mean()  %>% percent(accuracy=0.1)` (n = `r year_summary %>% filter(year<=2022) %>% select(total_discharge) %>% pull() %>% sum() %>% comma()`) of all elective surgical admissions, falling year-on-year thereafter (@fig-1).
+
+
+```{r fig 1}
+#| output: TRUE
+#| fig-width: 8
+#| fig-height: 5
+#| fig-dpi: 1200
+#| eval: true
+#| fig-cap: "Plot of total elective surgical cases per year"
+#| label: fig-1
+#| cap-location: top
+
+library(ggplot2)
+library(scales)
+library(extrafont)
+#font_import(prompt=FALSE)
+#extrafont::loadfonts(quiet = TRUE, device = "all")
+
+long_year_summary <- year_summary %>% pivot_longer(cols = c(total_encounters, total_new_admission, total_new_discharge))
+
+long_year_summary$name <- factor(long_year_summary$name, levels = c("total_encounters", "total_pta", "total_new_admission", "total_new_discharge", "percentage_new", "percent_discharge"))
+
+## COlOUR SCHEME: BMJ Infomatics #791717 BMJ Qual Saf #ED174F
+
+fig_1 <-  ggplot(long_year_summary, aes(x=year, y=value))+
+   # geom_col(data=(long_year_summary %>% filter(name == "total_encounters")))+
+  geom_col(data=(long_year_summary %>% filter(name != "total_encounters")), aes(y=value, fill=name), position = position_dodge())+
+  geom_line(data=(long_year_summary %>% filter(name == "total_encounters")), aes(y=percentage_new*100*100), colour = "#791717")+
+  geom_point(data=(long_year_summary %>% filter(name == "total_encounters")), aes(y=percentage_new*100*100), colour = "#791717")+
+  labs(title = "Plot of total elective surgical cases per year",
+       subtitle = "Shown: Total encounter per year (n) and percentage of total encounters with new MR opioids (%)",
+       fill = "")+
+  ylab("Encounters.")+
+  geom_text(data=(long_year_summary %>% filter(name == "total_encounters")), aes(label=paste0("n=",prettyNum(value, big.mark = ",")), y=1600))+
+  geom_label(data=(long_year_summary %>% filter(name == "total_encounters")),aes(label=percent(percentage_new,accuracy=0.1), y=percentage_new*100*100), vjust=1.1, colour = "#791717")+
+  geom_text(data=(long_year_summary %>% filter(name != "total_encounters")), aes(y=value, label=value, fill=name), position = position_dodge(width=0.9), vjust=0) +
+  scale_x_continuous(breaks = year_summary$year, "Year")+
+  theme_classic()+
+  scale_y_continuous(breaks = c(0,250,500,750,1000,1250, 1500),
+                     expand = expansion(add = c(0,100)),
+                     label = c(0,250,500,750,1000,1250, 1500),
+                     sec.axis = sec_axis(~ . /100, name = "New MR opioids (% of total encounters)",
+                                         breaks = c(0,2,4,6,8,10),
+                                         guide = guide_axis(cap="upper"))
+                     )+
+  ggsci::scale_fill_bmj(labels = c("New MR opioids administered while admitted.", "New MR opioids prescriptions at discharge."))+
+  theme(legend.position="bottom")+
+  theme(axis.line.y.right = element_line(color = "#791717"), 
+        axis.ticks.y.right = element_line(color = "#791717"),
+        axis.text.y.right = element_text(color = "#791717"), 
+        axis.title.y.right = element_text(color = "#791717"),
+      # text=element_text(family="Purisa")
+        )+
+  guides(y=guide_axis(cap="upper"))
+
+fig_1
+
+ggsave(paste0(root_path, "/publication/modifed_release/figures/fig1.jpeg"), fig_1, dpi = "print", scale = 1.5 )
+
+
+
+```
+
+Inpatient prescribing was stratified by surgical specialty, and procedure, and provider identification number to evaluate patterns of prescribing and identify high-use areas. Over the total study period the highest use specialty was `r top_spec_list[1] %>% tolower()`, with a new MR opioid prescription rate of `r specialty_summary %>% filter(specialty == top_spec_list[1]) %>% pull(percentage_new_admission) %>% percent(accuracy=0.1)` (n= `r specialty_summary %>% filter(specialty == top_spec_list[1]) %>% pull(total_new_admission ) %>% comma()`), followed by `r top_spec_list[2] %>% tolower()` (`r specialty_summary %>% filter(specialty == top_spec_list[2]) %>% pull(percentage_new_admission) %>% percent(accuracy=0.1)` n= `r specialty_summary %>% filter(specialty == top_spec_list[2]) %>% pull(total_new_admission ) %>% comma()`) and `r top_spec_list[3] %>% tolower()` (`r specialty_summary %>% filter(specialty == top_spec_list[3]) %>% pull(percentage_new_admission) %>% percent(accuracy=0.1)` n= `r specialty_summary %>% filter(specialty == top_spec_list[3]) %>% pull(total_new_admission ) %>% comma()`). In contrast, ear, nose and throat surgery had a prescription rate of `r specialty_summary %>% filter(specialty == top_spec_list[12]) %>% pull(percentage_new_admission) %>% percent(accuracy=0.01)` (n= `r specialty_summary %>% filter(specialty == top_spec_list[12]) %>% pull(total_new_admission ) %>% comma()`). @fig-2 shows the breakdown of new MR opioid prescriptions by surgical speciality.
+
+```{r figure 2}
+#| fig-width: 8
+#| fig-height: 5
+#| fig-dpi: 1200
+#| eval: true
+#| output: true
+#| label: fig-2
+#| fig-cap: "Plot of modified release opioid new administration during admission by speciality per year"
+#| cap-location: top
+
+
+fig_2 <- ggplot(specialty_yearly_summary, aes(x=year, y = percentage_new_admission))+
+  geom_line(aes(colour = specialty))+
+  labs(
+      title = "Plot of modified release opioid new administration during admission by speciality per year",
+      subtitle = "Top 3 specialities shown",
+      colour = "")+
+  xlab("Year")+
+  ylab("Patients administered MR opioid (%)")+
+  theme_classic() +
+  theme(legend.position="bottom",
+        panel.grid.major.y = element_line(colour = "lightgray"))+
+  scale_x_continuous(breaks = year_summary$year, "Year",expand = expansion(add = c(0,0.1)))+
+  scale_y_continuous(breaks = c(0,10,20,30,40,50,60,70), expand = expansion(add = c(0,5)))+
+  ggsci::scale_color_bmj()+
+  guides(y=guide_axis(cap="upper"))
+
+ggsave(paste0(root_path, "/publication/modifed_release/figures/fig2.jpeg"), fig_2, dpi = 'retina', scale = 1.5)
+
+fig_2
+
+# Avg of all spec dotted line
+
+##  geom_line(data=year_summary, aes(x=year, y = percent_admission*100), linetype=2, colour = "#ED174F", show.legend = TRUE)
+
+#   Text to show the percettages of the 2025
+
+##   geom_text(data=(specialty_yearly_summary %>% filter(year == 2025)),aes(label=percent((percentage_admission/100),accuracy=0.1),colour = specialty), hjust=-0.25,vjust=-1, show.legend = FALSE )
+
+```
+
+@tbl-proc illustrates the most common surgical procedures associated with MR opioid prescriptions per surgical speciality.
+
+```{r table 2}
+#| output: TRUE
+#| label: tbl-proc
+#| tbl-cap: "Top 10 Procedures where MR opioids where administers during admission"
+
+
+lookup <- c("E54" = "Excision of lung",
+            "W40" = "Total prosthetic replacement of knee joint using cement",
+            "E55" = "Open extirpation of lesion of lung",
+            "T07" = "Open excision of pleura",
+            "T10" = "Therapeutic endoscopic operations on pleura",
+            "W38" = "Total prosthetic replacement of hip joint not using cement",
+            "A44" = "Partial extirpation of spinal cord",
+            "T12" = "Puncture of pleura",
+            "V22" = "Primary decompression operations on cervical spine",
+            "V38" = "Primary fusion of other joint of spine",
+            "Q07" = "Abdominal excision of uterus",
+            "V25" = "Primary decompression operations on lumbar spine",
+            "H33" = "Excision of rectum",
+            "M34" = "Total excision of bladder")
+
+common_procedures <- common_procedures %>%
+  mutate(Name = ifelse(Code_chapter %in% names(lookup), lookup[Code_chapter], Name))
+
+common_procedures <- common_procedures %>% select( Name,Code_chapter, count, specialty)
+
+table_2 <- gt(common_procedures[1:10,]) %>%
+ # tab_header(title = "Top 10 Procedures where modified release opioids where administers during admission") %>%
+  cols_label(Code_chapter = "OPCS code",
+             Name= "Procedure name",
+             count = "Total procedures (Count)",
+             specialty="Speciality"
+  ) %>% 
+  tab_spanner(
+    label = "Primary Surgical Procedure ",
+    columns = c( Name,Code_chapter, specialty)
+  ) %>%
+  tab_footnote(
+    footnote = "Procedures grouped by 3 digit OPSC codes"
+  )
+
+table_2 %>% gtsave(paste0(root_path, "/publication/modifed_release/figures/table2.docx"))
+
+library(knitr)
+if(is_latex_output()) {
+  
+  kbl(common_procedures[1:10,], 
+      position = "h",
+    table.attr = "style = \"color: black;\"", 
+    #caption = "Top 10 Procedures where MR opioids where administers during admission",
+    #align = "l",
+    booktabs = TRUE,
+    col.names = c("OPCS code", "Procedure name", "Count", "Speciality")) %>%
+  add_header_above(c("Primary Surgical Procedure " =2, " " = 2)) %>%
+  footnote( general=c("Procedures grouped by 3 digit OPSC codes")) %>%
+  kable_styling(latex_options="scale_down")
+  
+} else {
+  
+  table_2
+  
+}
+
+```
+
+```{r}
+
+demo <- df %>% ungroup() %>% select(age, Sex, GenderIdentity, ethnicity_5_group, specialty, AsaPhysicalStatus  )
+
+
+demo <- demo %>% mutate(Sex = ifelse(Sex == "Unknown" | Sex =="Not Specified" | is.na(Sex), "Missing data", Sex),
+                GenderIdentity = case_when(
+                  GenderIdentity == "Unknown" | GenderIdentity =="Not Specified" | is.na(GenderIdentity) ~ "Missing data",
+                         GenderIdentity == "Female" | GenderIdentity == "Transgender Female" ~ "Woman",
+                         GenderIdentity == "Male" | GenderIdentity == "Transgender Male" ~ "Man",
+                           .default = GenderIdentity),
+                ethnicity_5_group = ifelse(is.na(ethnicity_5_group ), "Missing data", ethnicity_5_group ),
+                AsaPhysicalStatus = ifelse(is.na(AsaPhysicalStatus ), "Missing data", AsaPhysicalStatus )) %>%
+  mutate(Sex = factor(Sex, levels= c("Female", "Male", "Missing data") ),
+         Gender = factor(GenderIdentity, levels= c("Woman","Man","Other","Choose not to disclose", "Missing data")),
+         Ethnicity  = factor(ethnicity_5_group , levels= c("White","Asian, Asian British or Asian Welsh",  "Black, Black British, Black Welsh, Caribbean or African","Other ethnic group", "Mixed or Multiple ethnic groups","Missing data") ),
+         ) %>% mutate(Age = age,
+                      `Surgical speciality` = specialty,
+                      `ASA grade` = AsaPhysicalStatus)
+
+demo <- demo %>% select(Age, Sex, Gender, Ethnicity, `ASA grade`,`Surgical speciality` )
+
+table_3 <-  tableone::CreateTableOne(data = demo, includeNA = TRUE )
+
+print(table_3, noSpaces=TRUE, quote=TRUE)
+
+```
+
+
+Within each specialty, provider numbers associated with each MR prescription were analysed to determine whether MR opioid prescribing practices were ubiquitous across the specialty team, or related to a few clinicians. For the highest user groups (thoracic, neurosurgery, orthopaedics) `r sum(top_three_high$n_perscribers) %>% comma()` providers were responsible for `r (sum(top_three_high$n_persciptions )/nrow(common_perscribers)) %>% percent()` (n=`r sum(top_three_high$n_persciptions) %>% comma()`) of new MR opioid prescriptions for `r common_perscribers$PatientDurableKey  %>% unique() %>% length() %>% comma()` patients.
+
+
+```{r saving key data}
+
+mr_data <- list(count_total = count_total,
+     count_final = count_final,
+     fig_1 = fig_1,
+     table_1 = table_1,
+     table_2 = table_2,
+     fig_2 = fig_2)
+
+saveRDS(mr_data, file = paste0(root_path, "/publication/modifed_release/data/mr_data.rds"))
+
+```
