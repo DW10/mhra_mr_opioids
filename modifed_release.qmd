@@ -1,5 +1,12 @@
 ---
 title: Analysis - MHRA MR Opioids
+format: 
+  html: default
+  docx: default
+execute:
+  echo: false
+  warning: false
+  output: false
 ---
 
 ```{r set-up}
@@ -11,10 +18,11 @@ library(cli)
 library(arrow)
 library(dplyr)
 
-root_path <- "~/data/dwhitake/opioid_dataset"
+root_path <- "~/data/dwhitake/mhra_mr_opioids/"
 sapply(paste0(root_path, "/functions/", list.files(paste0(root_path, "/functions"))), base::source)
 data_set_details <- load_dataset(data_set = "all_years_elective")
 use_cache <- TRUE
+
 ```
 
 ```{r methods}
@@ -84,13 +92,13 @@ study_cohorts <- consort_df %>% cohort_start("All elective<br>surgical encounter
     still_admit = anti_join(ga, discharged, by="id"),
   ) %>%
   cohort_label(
-    adult = "Adult surgical encounters.<br>",
-    paed = "Age <18 years.<br>",
+    adult = "Adult surgical encounters<br>",
+    paed = "Age <18 years<br>",
     ip_mar = "Identified inpatient<br>medication perscriptions <br>",
-    no_ip_mar = "No inpatient medication prescriptions.<br>",
-    anes_mar = "Identified anesthetic medication records<br> and inpatient medication prescriptions.<br>",
+    no_ip_mar = "No inpatient medication prescriptions<br>",
+    anes_mar = "Identified anesthetic medication records<br> and inpatient medication prescriptions<br>",
     no_anes_mar = "No anesthetic<br>medications administered <br>",
-    ga = "Encounters receiving anesthetic medications.<br>",
+    ga = "Encounters receiving anesthetic medications<br>",
     local = "Operation performed under<br>local or regional anesthesia only <br>",
     discharged = "Eligible encounters <br>",
     still_admit = "Not discharged at <br>the time of data collection <br>"
@@ -179,7 +187,8 @@ consort_diagram <- consort %>%
   geom_consort() +
   theme_consort(margin_h = 15, margin_v = 2) 
 
-ggsave(paste0(root_path, "/publication/modifed_release/figures/consort.jpeg"), consort_diagram, width = 850, height=800, units = "px", scale=3)
+ggsave(paste0(root_path, "/figures/consort.jpeg"), consort_diagram, width = 850, height=800, units = "px", scale=3, dpi="retina"
+       )
 
 ```
 
@@ -222,9 +231,9 @@ mr_oxycodone_strings <- medication %>% select(GenericName) %>% filter(grepl("mod
 
 if(use_cache){
   
-pta_mr <- readRDS(paste0(root_path, "/publication/modifed_release/data/pta_mr.rds"))
-discharge_mr <- readRDS(paste0(root_path, "/publication/modifed_release/data/discharge_mr.rds"))
-admission_mr <-  readRDS(paste0(root_path, "/publication/modifed_release/data/admission_mr.rds"))
+pta_mr <- readRDS(paste0(root_path, "/data/pta_mr.rds"))
+discharge_mr <- readRDS(paste0(root_path, "/data/discharge_mr.rds"))
+admission_mr <-  readRDS(paste0(root_path, "/data/admission_mr.rds"))
 
 } else {
 
@@ -255,9 +264,9 @@ discharge_mr <- get_all_drug_ordered(encounter_keys =  df$EncounterKey,
                    return_na_if_no_mar = FALSE,
                    verbose=FALSE)
 
-readr::write_rds(pta_mr, paste0(root_path, "/publication/modifed_release/data/pta_mr.rds"))
-readr::write_rds(discharge_mr, paste0(root_path, "/publication/modifed_release/data/discharge_mr.rds"))
-readr::write_rds(admission_mr, paste0(root_path, "/publication/modifed_release/data/admission_mr.rds"))
+readr::write_rds(pta_mr, paste0(root_path, "/data/pta_mr.rds"))
+readr::write_rds(discharge_mr, paste0(root_path, "/data/discharge_mr.rds"))
+readr::write_rds(admission_mr, paste0(root_path, "/data/admission_mr.rds"))
 }
 
 #table(pta_mr$pre_admit_mr, useNA = "always")
@@ -402,7 +411,13 @@ perscriber_area_and_grade <- high_percribers %>% ungroup() %>% group_by(grade, P
 # Results
 
 
-`r count_total %>% scales::comma()` patients underwent an elective surgical procedure during the study period. After applying eligibility criteria, `r n_encounters %>% scales::comma()` (`r (n_encounters/count_total) %>% percent(accuracy=0.1)`) surgical procedures were included in the analysis. Between 2019 and 2025, `r mean(year_summary$percent_admission) %>% percent(accuracy=0.1)` (n = `r sum(year_summary$total_admission) %>% comma()`) of all surgical patients received a postoperative prescription for a MR opioid, of which `r mean(year_summary$percent_new_admission) %>% percent(accuracy=0.1)` (n = `r sum(year_summary$total_new_admission) %>% comma()`) were new prescriptions. `r mean(year_summary$percent_discharge) %>% percent(accuracy=0.1)` (n = `r sum(year_summary$total_discharge) %>% comma()`) had a MR opioid prescribed to take home from hospital at discharge, of which `r mean(year_summary$percentage_new) %>% percent(accuracy=0.1)` (n = `r sum(year_summary$total_new_discharge ) %>% comma()`) were new prescriptions. @tbl-use illustrates the captured MR opioid prescriptions for each year of the study period.
+`r count_total %>% scales::comma()` patients underwent an elective surgical procedure during the study period. After applying eligibility criteria, `r n_encounters %>% scales::comma()` (`r (n_encounters/count_total) %>% percent(accuracy=0.1)`) surgical procedures were included in the analysis. Between 2019 and 2025, `r (sum(year_summary$total_admission)/sum(year_summary$total_encounters)) %>% percent(accuracy=0.1)` (n = `r sum(year_summary$total_admission) %>% comma()`) of all surgical patients received a postoperative prescription for a MR opioid.
+
+This was `r df %>% filter(admission_mr ==1) %>% ungroup %>% select(patient_id) %>% unique() %>% nrow()` unique patients (`r((df %>% filter(admission_mr ==1) %>% ungroup %>% select(patient_id) %>% unique() %>% nrow())/(df %>% ungroup %>% select(patient_id) %>% unique() %>% nrow()) ) %>% percent(accuracy=0.1)`)
+
+.`r (sum(year_summary$total_new_admission )/sum(year_summary$total_encounters)) %>% percent(accuracy=0.1)` (n = `r sum(year_summary$total_new_admission) %>% comma()`) were new prescriptions.
+
+`r (sum(year_summary$total_discharge)/sum(year_summary$total_encounters)) %>% percent(accuracy=0.1)` (n = `r sum(year_summary$total_discharge) %>% comma()`) had a MR opioid prescribed to take home from hospital at discharge, of which `r (sum(year_summary$total_new_discharge)/sum(year_summary$total_encounters)) %>% percent(accuracy=0.1)` (n = `r sum(year_summary$total_new_discharge ) %>% comma()`) were new prescriptions. @tbl-use illustrates the captured MR opioid prescriptions for each year of the study period.
 
 ```{r table 1 }
 #| output: true
@@ -443,7 +458,7 @@ table_1 <- gt(year_summary_table) %>%
   )
 
  
-table_1 %>% gtsave(paste0(root_path, "/publication/modifed_release/figures/table1.docx"))
+table_1 %>% gtsave(paste0(root_path, "/figures/table1.docx"))
 
 library(knitr)
 if(is_latex_output()) {
@@ -501,10 +516,10 @@ fig_1 <-  ggplot(long_year_summary, aes(x=year, y=value))+
   labs(title = "Plot of total elective surgical cases per year",
        subtitle = "Shown: Total encounter per year (n) and percentage of total encounters with new MR opioids (%)",
        fill = "")+
-  ylab("Encounters.")+
+  ylab("Encounters")+
   geom_text(data=(long_year_summary %>% filter(name == "total_encounters")), aes(label=paste0("n=",prettyNum(value, big.mark = ",")), y=1600))+
-  geom_label(data=(long_year_summary %>% filter(name == "total_encounters")),aes(label=percent(percentage_new,accuracy=0.1), y=percentage_new*100*100), vjust=1.1, colour = "#791717")+
-  geom_text(data=(long_year_summary %>% filter(name != "total_encounters")), aes(y=value, label=value, fill=name), position = position_dodge(width=0.9), vjust=0) +
+  geom_label(data=(long_year_summary %>% filter(name == "total_encounters")),aes(label=percent(percentage_new,accuracy=0.1), y=percentage_new*100*100), vjust=1.2, colour = "#791717")+
+  geom_text(data=(long_year_summary %>% filter(name != "total_encounters")), aes(y=value, label=value, fill=name), position = position_dodge(width=0.9), vjust=-0.5) +
   scale_x_continuous(breaks = year_summary$year, "Year")+
   theme_classic()+
   scale_y_continuous(breaks = c(0,250,500,750,1000,1250, 1500),
@@ -514,7 +529,7 @@ fig_1 <-  ggplot(long_year_summary, aes(x=year, y=value))+
                                          breaks = c(0,2,4,6,8,10),
                                          guide = guide_axis(cap="upper"))
                      )+
-  ggsci::scale_fill_bmj(labels = c("New MR opioids administered while admitted.", "New MR opioids prescriptions at discharge."))+
+  ggsci::scale_fill_bmj(labels = c("New MR opioids administered while admitted", "New MR opioids prescriptions at discharge"))+
   theme(legend.position="bottom")+
   theme(axis.line.y.right = element_line(color = "#791717"), 
         axis.ticks.y.right = element_line(color = "#791717"),
@@ -526,7 +541,7 @@ fig_1 <-  ggplot(long_year_summary, aes(x=year, y=value))+
 
 fig_1
 
-ggsave(paste0(root_path, "/publication/modifed_release/figures/fig1.jpeg"), fig_1, dpi = "print", scale = 1.5 )
+ggsave(paste0(root_path, "/figures/fig1.jpeg"), fig_1, dpi = "retina", scale = 1.5 )
 
 
 
@@ -561,7 +576,7 @@ fig_2 <- ggplot(specialty_yearly_summary, aes(x=year, y = percentage_new_admissi
   ggsci::scale_color_bmj()+
   guides(y=guide_axis(cap="upper"))
 
-ggsave(paste0(root_path, "/publication/modifed_release/figures/fig2.jpeg"), fig_2, dpi = 'retina', scale = 1.5)
+ggsave(paste0(root_path, "/figures/fig2.jpeg"), fig_2, dpi = 'retina', scale = 1.5)
 
 fig_2
 
@@ -618,7 +633,7 @@ table_2 <- gt(common_procedures[1:10,]) %>%
     footnote = "Procedures grouped by 3 digit OPSC codes"
   )
 
-table_2 %>% gtsave(paste0(root_path, "/publication/modifed_release/figures/table2.docx"))
+table_2 %>% gtsave(paste0(root_path, "/figures/table2.docx"))
 
 library(knitr)
 if(is_latex_output()) {
@@ -643,6 +658,9 @@ if(is_latex_output()) {
 ```
 
 ```{r}
+#| output: TRUE
+#| label: tbl-demo
+#| tbl-cap: "Top 10 Procedures where MR opioids where administers during admission"
 
 demo <- df %>% ungroup() %>% select(age, Sex, GenderIdentity, ethnicity_5_group, specialty, AsaPhysicalStatus  )
 
@@ -666,6 +684,7 @@ demo <- demo %>% select(Age, Sex, Gender, Ethnicity, `ASA grade`,`Surgical speci
 
 table_3 <-  tableone::CreateTableOne(data = demo, includeNA = TRUE )
 
+
 print(table_3, noSpaces=TRUE, quote=TRUE)
 
 ```
@@ -683,6 +702,6 @@ mr_data <- list(count_total = count_total,
      table_2 = table_2,
      fig_2 = fig_2)
 
-saveRDS(mr_data, file = paste0(root_path, "/publication/modifed_release/data/mr_data.rds"))
+saveRDS(mr_data, file = paste0(root_path, "/data/mr_data.rds"))
 
 ```
