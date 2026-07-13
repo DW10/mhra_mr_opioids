@@ -1,13 +1,14 @@
 # mhra_mr_opioids
 Code repository for MHRA safety alert on peri-operative MR opioids 
 
-> Submission details - This project is currently in press:
+> This paper is published at:
 >
-> Whitaker D, Wilson M, Hughes A, Harris S, Jani Y
+> Whitaker D, Wilson M, Harris S, Jani YH
 > Use of Electronic Patient Record Systems for Rapid Response to an MHRA Public Assessment Report: Retrospective Observational Study
-> JMIR Formative Research. 30/05/2026:81355 (forthcoming/in press)
-> DOI: 10.2196/81355
-> URL: https://preprints.jmir.org/preprint/81355
+> JMIR Form Res 2026;10:e81355
+> doi: 10.2196/81355
+> PMID: 42398067
+> PMCID: 13331401
 
 # Repo Instructions:
 
